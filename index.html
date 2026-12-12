@@ -431,7 +431,6 @@ let storageReadFailed = false;
 let state = loadState();
 let savedState = cloneState(state);
 normalizeState();
-ensureDailyGoal();
 
 const el = id => document.getElementById(id);
 const levelList = el('levelList'); const lessonList = el('lessonList'); const mobileLevelList = el('mobileLevelList');
@@ -495,12 +494,32 @@ function normalizeState() {
   const requested = Number.isInteger(Number(state.lesson)) ? Math.floor(Number(state.lesson)) : 0;
   state.lesson = Math.max(0, Math.min(requested, maxUnlocked, lessons.length-1));
 }
-function saveState() {
+function saveState(activity = null) {
+  let writingConflict = false;
   try {
     if (storageReadFailed) throw new Error('Initial read failed');
-    const merged = mergeProgress(readStoredState(), savedState, state);
+    const latest = readStoredState();
+    if (activity?.writingKey) {
+      const key = activity.writingKey;
+      writingConflict = latest.writing[key] !== savedState.writing[key] &&
+                        latest.writing[key] !== state.writing[key];
+      if (writingConflict) throw new Error('Writing changed in another tab');
+    }
+    const merged = mergeProgress(latest, savedState, state);
+    if (activity) {
+      const today = localDateKey();
+      const priorMinutes = latest.dailyDate === today ? latest.dailyMinutes : 0;
+      const increment = activity.completionKey && !latest.completed[activity.completionKey] ? 5 : 0;
+      merged.dailyDate = today;
+      merged.dailyMinutes = Math.min(999, Math.max(0, Number(priorMinutes) || 0) + increment);
+      if (latest.lastActive !== today) {
+        merged.streak = dayDiff(String(latest.lastActive || ''), today) === 1
+          ? (Math.max(1, Number(latest.streak) || 1) + 1) : 1;
+        merged.lastActive = today;
+      }
+    }
     localStorage.setItem(LS_KEY, JSON.stringify(merged));
-    for (const key of ['completed','writing','bookmarks']) state[key] = cloneState(merged[key]);
+    for (const key of ['completed','writing','bookmarks','dailyDate','dailyMinutes','streak','lastActive']) state[key] = cloneState(merged[key]);
     savedState = cloneState(state);
     showStorageStatus(false);
     return true;
@@ -508,6 +527,9 @@ function saveState() {
     state = cloneState(savedState);
     normalizeState();
     showStorageStatus(true);
+    if (writingConflict) el('storageStatus').textContent = state.lang==='ko'
+      ? '다른 탭에서 이 레슨의 글을 저장했어요. 기존 글은 덮어쓰지 않았고, 지금 쓴 글은 입력창에 남아 있어요. 복사해 둔 뒤 새로고침해 두 버전을 비교하세요.'
+      : 'Another tab saved this lesson. The saved version was kept and your draft is still in the text box. Copy the draft before reloading to compare both versions.';
     return false;
   }
 }
@@ -519,14 +541,13 @@ function overallProgress() { let done=0; LEVEL_ORDER.forEach(lv=>done += levelPr
 function badgeCount() { return LEVEL_ORDER.filter(lv=>levelProgress(lv).done===COURSE[lv].lessons.length).length; }
 function localDateKey(date=new Date()) { const y=date.getFullYear(); const m=String(date.getMonth()+1).padStart(2,'0'); const d=String(date.getDate()).padStart(2,'0'); return `${y}-${m}-${d}`; }
 function dayDiff(a,b) { const [ay,am,ad]=a.split('-').map(Number); const [by,bm,bd]=b.split('-').map(Number); if(!ay||!by) return 99; const aa=new Date(ay,am-1,ad,12); const bb=new Date(by,bm-1,bd,12); return Math.round((bb-aa)/86400000); }
-function ensureDailyGoal(persist=true) { const today=localDateKey(); if(state.dailyDate!==today){ state.dailyDate=today; state.dailyMinutes=0; if(persist) return saveState(); } return true; }
-function recordActivity(minutes=0) { const today=localDateKey(); ensureDailyGoal(false); if(state.lastActive!==today){ if(state.lastActive){ const diff=dayDiff(state.lastActive,today); state.streak=diff===1 ? (state.streak||1)+1 : 1; } else { state.streak=1; } state.lastActive=today; } if(minutes>0) state.dailyMinutes=Math.min(999,state.dailyMinutes+minutes); const saved=saveState(); renderStats(); renderSidebarGoal(); return saved; }
+function recordActivity(activity={}) { const saved=saveState(activity); renderStats(); renderSidebarGoal(); return saved; }
 function renderLevels() { levelList.innerHTML=''; LEVEL_ORDER.forEach(lv=>{ const meta = COURSE[lv]; const btn = document.createElement('button'); btn.className = 'level-btn'+(state.level===lv?' active':''); btn.innerHTML = `<span class="level-chip" style="background:${LEVEL_COLORS[lv]}">${lv}</span><span class="level-meta"><b>${state.lang==='ko'?meta.name_ko:meta.name_en}</b><span>${state.lang==='ko' ? meta.goal_ko : meta.goal_en}</span></span>`; btn.onclick=()=>{ stopAudio(); state.level=lv; state.lesson=0; saveState(); render(); }; levelList.appendChild(btn); }); }
 function renderMobileLevels() { mobileLevelList.innerHTML=''; LEVEL_ORDER.forEach(lv=>{ const meta=COURSE[lv]; const btn=document.createElement('button'); btn.className='mobile-level-btn'+(state.level===lv?' active':''); btn.innerHTML=`<span class="level-chip" style="background:${LEVEL_COLORS[lv]}">${lv}</span><b>${state.lang==='ko'?meta.name_ko:meta.name_en}</b>`; btn.onclick=()=>{ stopAudio(); state.level=lv; state.lesson=0; saveState(); render(); document.querySelector('.dashboard').scrollIntoView({behavior:'smooth',block:'start'}); }; mobileLevelList.appendChild(btn); }); const p=levelProgress(state.level); el('mobileLevelSummary').textContent=`${state.level} · ${p.done}/${p.total}`; }
 
 function renderThemeCards() { el('characterCard').classList.toggle('active', state.theme==='character'); el('journeyCard').classList.toggle('active', state.theme==='journey'); }
 function renderStats() { const overall = overallProgress(); el('completedCount').textContent = overall.done; el('badgeCount').textContent = badgeCount(); el('streakCount').textContent = state.streak||1; }
-function renderSidebarGoal() { ensureDailyGoal(); const minutes=Math.min(15,state.dailyMinutes||0); el('goalText').textContent = `${minutes} / 15`; el('goalFill').style.width = `${Math.round(minutes/15*100)}%`; }
+function renderSidebarGoal() { const minutes=state.dailyDate===localDateKey()?Math.min(15,state.dailyMinutes||0):0; el('goalText').textContent = `${minutes} / 15`; el('goalFill').style.width = `${Math.round(minutes/15*100)}%`; }
 function currentLesson() { return COURSE[state.level].lessons[state.lesson]; }
 function renderLessons() { const meta = COURSE[state.level]; el('levelTitle').textContent = `${state.level} · ${state.lang==='ko'?meta.name_ko:meta.name_en}`; el('levelGoal').textContent = state.lang==='ko' ? meta.goal_ko : meta.goal_en; el('levelCode').textContent = state.level; const prog = levelProgress(state.level); el('levelFill').style.width = prog.pct+'%'; el('levelPct').textContent = prog.pct+'%'; lessonList.innerHTML=''; meta.lessons.forEach((lesson,idx)=>{ const locked = idx>0 && !state.completed[`${state.level}-${idx-1}`]; const done = !!state.completed[`${state.level}-${idx}`]; const btn = document.createElement('button'); btn.className = 'lesson-btn'+(idx===state.lesson?' active':'')+(locked?' locked':''); btn.innerHTML = `<div class="lesson-icon">${lesson.icon || '📘'}</div><div><p class="lesson-title">${idx+1}. ${state.lang==='ko'?lesson.ko:lesson.title}</p><p class="lesson-desc">${state.lang==='ko'?lesson.scene:lesson.scene}</p></div><div class="lesson-status">${done?'✅':locked?'🔒':'▶️'}</div>`; btn.onclick=()=>{ if(locked) return; stopAudio(); state.lesson=idx; saveState(); renderLessonDetail(); }; lessonList.appendChild(btn); }); }
 function renderLessonDetail() { const lesson = currentLesson(); const meta = COURSE[state.level]; el('lessonHeading').textContent = `${state.lesson+1}. ${state.lang==='ko'?lesson.ko:lesson.title}`; el('lessonSub').textContent = lesson.tag + ' · ' + (state.lang==='ko' ? meta.name_ko : meta.name_en); el('sceneTag').textContent = `${lesson.icon||'📘'} ${lesson.scene}`; const img = state.theme==='journey' ? (state.lesson%2===0?'/journey.webp':'/culture.webp') : (state.lesson%2===0?'/culture.webp':'/journey.webp'); el('lessonImage').src = img;
@@ -543,12 +564,12 @@ function setListenState(active) { const btn=el('listenAllBtn'); if(!btn) return;
 function stopAudio() { const synth=speechEngine(); try { synth?.cancel(); } catch(e) {} setListenState(false); }
 function speechUnavailable() { setListenState(false); const msg=state.lang==='ko'?'이 기기 또는 브라우저에서 음성 재생을 사용할 수 없습니다. 브라우저의 음성/TTS 기능을 확인해 주세요.':'Speech playback is not available on this device or browser. Please check the browser speech/TTS settings.'; try { window.alert(msg); } catch(e) {} }
 function speak(text) {
-  const synth=speechEngine(); const clean=String(text||'').trim(); if(!clean) return; recordActivity(0);
+  const synth=speechEngine(); const clean=String(text||'').trim(); if(!clean) return; recordActivity();
   if(!synth){ speechUnavailable(); return; }
   try { setListenState(false); synth.cancel(); synth.resume?.(); const u=makeUtterance(clean); u.onerror=()=>setListenState(false); synth.speak(u); } catch(err) { console.warn('Afrikaans TTS error',err); speechUnavailable(); }
 }
 function speakAll(texts) {
-  const synth=speechEngine(); const queue=(texts||[]).map(x=>String(x||'').trim()).filter(Boolean); if(!queue.length) return; recordActivity(0);
+  const synth=speechEngine(); const queue=(texts||[]).map(x=>String(x||'').trim()).filter(Boolean); if(!queue.length) return; recordActivity();
   if(!synth){ speechUnavailable(); return; }
   try {
     synth.cancel(); synth.resume?.();
@@ -563,7 +584,7 @@ function speakAll(texts) {
 }
 function openModal(id) { const modal=el(id); modal.classList.add('show'); requestAnimationFrame(()=>modal.querySelector('button, textarea')?.focus()); }
 function closeModal(id) { el(id).classList.remove('show'); if(id==='panelModal') stopAudio(); }
-function buildQuiz() { const lesson = currentLesson(); el('quizQuestion').innerHTML = `<h4 style="margin:0 0 8px;font-size:22px">${state.lang==='ko' ? '문제' : 'Question'}</h4><p style="margin:0;color:#31433d;font-size:18px">${lesson.quiz[0]}</p>`; const answers=el('quizAnswers'); answers.innerHTML=''; el('quizResult').textContent=''; lesson.quiz[2].forEach(opt=>{ const btn=document.createElement('button'); btn.className='quiz-option'; btn.textContent=opt; btn.onclick=()=>{ recordActivity(0); const correct = opt===lesson.quiz[1]; [...answers.children].forEach(b=>b.disabled=true); btn.classList.add(correct?'correct':'wrong'); [...answers.children].forEach(b=>{ if(b.textContent===lesson.quiz[1]) b.classList.add('correct'); }); el('quizResult').textContent = correct ? (state.lang==='ko'?'정답입니다!':'Correct!') : (state.lang==='ko'?'다시 확인해 보세요.':'Check it again.'); }; answers.appendChild(btn); }); }
+function buildQuiz() { const lesson = currentLesson(); el('quizQuestion').innerHTML = `<h4 style="margin:0 0 8px;font-size:22px">${state.lang==='ko' ? '문제' : 'Question'}</h4><p style="margin:0;color:#31433d;font-size:18px">${lesson.quiz[0]}</p>`; const answers=el('quizAnswers'); answers.innerHTML=''; el('quizResult').textContent=''; lesson.quiz[2].forEach(opt=>{ const btn=document.createElement('button'); btn.className='quiz-option'; btn.textContent=opt; btn.onclick=()=>{ recordActivity(); const correct = opt===lesson.quiz[1]; [...answers.children].forEach(b=>b.disabled=true); btn.classList.add(correct?'correct':'wrong'); [...answers.children].forEach(b=>{ if(b.textContent===lesson.quiz[1]) b.classList.add('correct'); }); el('quizResult').textContent = correct ? (state.lang==='ko'?'정답입니다!':'Correct!') : (state.lang==='ko'?'다시 확인해 보세요.':'Check it again.'); }; answers.appendChild(btn); }); }
 function renderPanel(kind) {
   const content = el('panelContent');
   if(kind==='review') {
@@ -660,8 +681,8 @@ el('listenAllBtn').onclick = ()=> speakAll(currentLesson().phrases.map(p=>p[0]))
 el('bookmarkBtn').onclick = ()=>{ const key=`${state.level}-${state.lesson}`; state.bookmarks[key]=!state.bookmarks[key]; saveState(); renderLessonDetail(); };
 el('quizBtn').onclick = ()=>{ buildQuiz(); openModal('quizModal'); };
 el('writingBtn').onclick = ()=> openModal('writingModal');
-el('saveWritingBtn').onclick = ()=>{ state.writing[`${state.level}-${state.lesson}`] = el('writingArea').value; const saved=recordActivity(0); el('writingSaved').textContent = saved ? (state.lang==='ko' ? '저장되었습니다.' : 'Saved.') : (state.lang==='ko' ? '저장 실패 — 작성 내용은 입력창에 남아 있습니다.' : 'Save failed — your draft is still in the text box.'); };
-el('completeBtn').onclick = ()=>{ const key=`${state.level}-${state.lesson}`; const firstTime=!state.completed[key]; state.completed[key] = true; if(firstTime) recordActivity(5); else saveState(); render(); };
+el('saveWritingBtn').onclick = ()=>{ const writingKey=`${state.level}-${state.lesson}`; state.writing[writingKey] = el('writingArea').value; const saved=recordActivity({writingKey}); el('writingSaved').textContent = saved ? (state.lang==='ko' ? '저장되었습니다.' : 'Saved.') : (state.lang==='ko' ? '저장 실패 — 작성 내용은 입력창에 남아 있습니다.' : 'Save failed — your draft is still in the text box.'); };
+el('completeBtn').onclick = ()=>{ const key=`${state.level}-${state.lesson}`; state.completed[key] = true; if(recordActivity({completionKey:key})) render(); };
 el('allLessonsBtn').onclick = ()=> document.querySelector('.left-col').scrollIntoView({behavior:'smooth'});
 document.querySelectorAll('[data-panel]').forEach(btn=>btn.onclick=()=>renderPanel(btn.dataset.panel));
 el('sideHome').onclick=()=>{ stopAudio(); window.scrollTo({top:0,behavior:'smooth'}); };
