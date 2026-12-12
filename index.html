@@ -427,14 +427,58 @@ const LEVEL_COLORS = {A0:'#f4b12f',A1:'#82c341',A2:'#2ebc67',B1:'#f29125',B2:'#e
 const LESSON_IMAGES = ['/culture.webp', '/journey.webp'];
 const LS_KEY = 'afrikaans-studio-design-v2';
 const defaultState = {lang:'ko', theme:'character', level:'A1', lesson:0, completed:{}, writing:{}, bookmarks:{}, streak:1, lastActive:'', dailyDate:'', dailyMinutes:0};
+let storageReadFailed = false;
 let state = loadState();
+let savedState = cloneState(state);
 normalizeState();
 ensureDailyGoal();
 
 const el = id => document.getElementById(id);
 const levelList = el('levelList'); const lessonList = el('lessonList'); const mobileLevelList = el('mobileLevelList');
 
-function loadState() { try { return Object.assign({}, defaultState, JSON.parse(localStorage.getItem(LS_KEY)||'{}')); } catch(e) { return {...defaultState}; } }
+function cloneState(value) { return JSON.parse(JSON.stringify(value)); }
+function isStateObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function readStoredState() {
+  const raw = localStorage.getItem(LS_KEY);
+  if (raw === null) return cloneState(defaultState);
+  const value = JSON.parse(raw);
+  if (!isStateObject(value) || ['completed','writing','bookmarks'].some(key => key in value && !isStateObject(value[key]))) throw new Error('Invalid stored progress');
+  return {...cloneState(defaultState), ...value};
+}
+function loadState() {
+  try { return readStoredState(); }
+  catch(e) { storageReadFailed = true; return cloneState(defaultState); }
+}
+function showStorageStatus(failed) {
+  let note = document.getElementById('storageStatus');
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'storageStatus';
+    note.setAttribute('role','status');
+    note.style.cssText = 'position:sticky;top:0;z-index:1000;padding:10px 16px;background:#fff1d6;color:#713f12;font-weight:600;text-align:center';
+    document.body.prepend(note);
+  }
+  note.hidden = !failed;
+  note.textContent = failed ? (state.lang==='ko' ? '저장하지 못했습니다. 기존 기록을 보호하기 위해 변경을 취소했습니다. 저장 공간을 확인하거나 다시 불러와 주세요.' : 'Not saved. Changes were reverted to protect existing progress. Check storage or reload.') : '';
+}
+function mergeProgress(latest, baseline, next) {
+  const merged = cloneState(latest);
+  for (const key of Object.keys(next)) {
+    if (['completed','writing','bookmarks'].includes(key)) {
+      const prior = baseline[key] || {}, current = next[key] || {};
+      const combined = {...(latest[key] || {})};
+      for (const entry of new Set([...Object.keys(prior),...Object.keys(current)])) {
+        if (JSON.stringify(prior[entry]) === JSON.stringify(current[entry])) continue;
+        if (Object.prototype.hasOwnProperty.call(current, entry)) combined[entry] = current[entry];
+        else delete combined[entry];
+      }
+      merged[key] = combined;
+    } else if (JSON.stringify(baseline[key]) !== JSON.stringify(next[key])) {
+      merged[key] = next[key];
+    }
+  }
+  return merged;
+}
 function normalizeState() {
   state.lang = ['ko','en'].includes(state.lang) ? state.lang : defaultState.lang;
   state.theme = ['character','journey'].includes(state.theme) ? state.theme : defaultState.theme;
@@ -451,7 +495,22 @@ function normalizeState() {
   const requested = Number.isInteger(Number(state.lesson)) ? Math.floor(Number(state.lesson)) : 0;
   state.lesson = Math.max(0, Math.min(requested, maxUnlocked, lessons.length-1));
 }
-function saveState() { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch(e) {} }
+function saveState() {
+  try {
+    if (storageReadFailed) throw new Error('Initial read failed');
+    const merged = mergeProgress(readStoredState(), savedState, state);
+    localStorage.setItem(LS_KEY, JSON.stringify(merged));
+    for (const key of ['completed','writing','bookmarks']) state[key] = cloneState(merged[key]);
+    savedState = cloneState(state);
+    showStorageStatus(false);
+    return true;
+  } catch(e) {
+    state = cloneState(savedState);
+    normalizeState();
+    showStorageStatus(true);
+    return false;
+  }
+}
 function t(key) { return (TEXT[state.lang]&&TEXT[state.lang][key]) || key; }
 function setText() { document.documentElement.lang = state.lang==='ko'?'ko':'en'; document.querySelectorAll('[data-i]').forEach(node=>{ node.textContent = t(node.dataset.i); }); el('writingArea').placeholder = state.lang==='ko' ? '예: 제 가족은 서울에 살아요. 저는 Afrikaans를 조금 배워요…' : 'Example: My family lives in Seoul. I am learning a little Afrikaans…'; el('langSelect').value = state.lang; el('themeSelect').value = state.theme; }
 function totalLessons() { return LEVEL_ORDER.reduce((n,lv)=>n+COURSE[lv].lessons.length,0); }
@@ -460,8 +519,8 @@ function overallProgress() { let done=0; LEVEL_ORDER.forEach(lv=>done += levelPr
 function badgeCount() { return LEVEL_ORDER.filter(lv=>levelProgress(lv).done===COURSE[lv].lessons.length).length; }
 function localDateKey(date=new Date()) { const y=date.getFullYear(); const m=String(date.getMonth()+1).padStart(2,'0'); const d=String(date.getDate()).padStart(2,'0'); return `${y}-${m}-${d}`; }
 function dayDiff(a,b) { const [ay,am,ad]=a.split('-').map(Number); const [by,bm,bd]=b.split('-').map(Number); if(!ay||!by) return 99; const aa=new Date(ay,am-1,ad,12); const bb=new Date(by,bm-1,bd,12); return Math.round((bb-aa)/86400000); }
-function ensureDailyGoal() { const today=localDateKey(); if(state.dailyDate!==today){ state.dailyDate=today; state.dailyMinutes=0; saveState(); } }
-function recordActivity(minutes=0) { const today=localDateKey(); ensureDailyGoal(); if(state.lastActive!==today){ if(state.lastActive){ const diff=dayDiff(state.lastActive,today); state.streak=diff===1 ? (state.streak||1)+1 : 1; } else { state.streak=1; } state.lastActive=today; } if(minutes>0) state.dailyMinutes=Math.min(999,state.dailyMinutes+minutes); saveState(); renderStats(); renderSidebarGoal(); }
+function ensureDailyGoal(persist=true) { const today=localDateKey(); if(state.dailyDate!==today){ state.dailyDate=today; state.dailyMinutes=0; if(persist) return saveState(); } return true; }
+function recordActivity(minutes=0) { const today=localDateKey(); ensureDailyGoal(false); if(state.lastActive!==today){ if(state.lastActive){ const diff=dayDiff(state.lastActive,today); state.streak=diff===1 ? (state.streak||1)+1 : 1; } else { state.streak=1; } state.lastActive=today; } if(minutes>0) state.dailyMinutes=Math.min(999,state.dailyMinutes+minutes); const saved=saveState(); renderStats(); renderSidebarGoal(); return saved; }
 function renderLevels() { levelList.innerHTML=''; LEVEL_ORDER.forEach(lv=>{ const meta = COURSE[lv]; const btn = document.createElement('button'); btn.className = 'level-btn'+(state.level===lv?' active':''); btn.innerHTML = `<span class="level-chip" style="background:${LEVEL_COLORS[lv]}">${lv}</span><span class="level-meta"><b>${state.lang==='ko'?meta.name_ko:meta.name_en}</b><span>${state.lang==='ko' ? meta.goal_ko : meta.goal_en}</span></span>`; btn.onclick=()=>{ stopAudio(); state.level=lv; state.lesson=0; saveState(); render(); }; levelList.appendChild(btn); }); }
 function renderMobileLevels() { mobileLevelList.innerHTML=''; LEVEL_ORDER.forEach(lv=>{ const meta=COURSE[lv]; const btn=document.createElement('button'); btn.className='mobile-level-btn'+(state.level===lv?' active':''); btn.innerHTML=`<span class="level-chip" style="background:${LEVEL_COLORS[lv]}">${lv}</span><b>${state.lang==='ko'?meta.name_ko:meta.name_en}</b>`; btn.onclick=()=>{ stopAudio(); state.level=lv; state.lesson=0; saveState(); render(); document.querySelector('.dashboard').scrollIntoView({behavior:'smooth',block:'start'}); }; mobileLevelList.appendChild(btn); }); const p=levelProgress(state.level); el('mobileLevelSummary').textContent=`${state.level} · ${p.done}/${p.total}`; }
 
@@ -601,7 +660,7 @@ el('listenAllBtn').onclick = ()=> speakAll(currentLesson().phrases.map(p=>p[0]))
 el('bookmarkBtn').onclick = ()=>{ const key=`${state.level}-${state.lesson}`; state.bookmarks[key]=!state.bookmarks[key]; saveState(); renderLessonDetail(); };
 el('quizBtn').onclick = ()=>{ buildQuiz(); openModal('quizModal'); };
 el('writingBtn').onclick = ()=> openModal('writingModal');
-el('saveWritingBtn').onclick = ()=>{ state.writing[`${state.level}-${state.lesson}`] = el('writingArea').value; recordActivity(0); el('writingSaved').textContent = state.lang==='ko' ? '저장되었습니다.' : 'Saved.'; };
+el('saveWritingBtn').onclick = ()=>{ state.writing[`${state.level}-${state.lesson}`] = el('writingArea').value; const saved=recordActivity(0); el('writingSaved').textContent = saved ? (state.lang==='ko' ? '저장되었습니다.' : 'Saved.') : (state.lang==='ko' ? '저장 실패 — 작성 내용은 입력창에 남아 있습니다.' : 'Save failed — your draft is still in the text box.'); };
 el('completeBtn').onclick = ()=>{ const key=`${state.level}-${state.lesson}`; const firstTime=!state.completed[key]; state.completed[key] = true; if(firstTime) recordActivity(5); else saveState(); render(); };
 el('allLessonsBtn').onclick = ()=> document.querySelector('.left-col').scrollIntoView({behavior:'smooth'});
 document.querySelectorAll('[data-panel]').forEach(btn=>btn.onclick=()=>renderPanel(btn.dataset.panel));
@@ -610,6 +669,7 @@ window.addEventListener('click', e=>{ if(e.target.classList.contains('modal')) c
 window.addEventListener('keydown', e=>{ if(e.key==='Escape') document.querySelectorAll('.modal.show').forEach(m=>closeModal(m.id)); });
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshVoices);
 refreshVoices();
+if(storageReadFailed) showStorageStatus(true);
 if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(err=>console.warn('Service worker registration failed',err)));
 }
